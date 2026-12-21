@@ -3,7 +3,6 @@
 -- each frame, the same trick conveyor belts use), kill bricks, signs, lights,
 -- camera shots for the intro "establishing shot", and colour-graded zones.
 local CollectionService = game:GetService("CollectionService")
-local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
 local MapKit = {}
@@ -53,6 +52,12 @@ function MapKit.part(props: { [string]: any }): BasePart
 		local rot = props.Rotation or Vector3.zero
 		p.CFrame = CFrame.new(props.Position) * CFrame.Angles(math.rad(rot.X), math.rad(rot.Y), math.rad(rot.Z))
 	end
+	if props.CastShadow == nil then
+		local s = p.Size
+		if p.Material == Enum.Material.Neon or p.Transparency > 0.3 or math.min(s.X, s.Y, s.Z) < 0.6 or (s.X * s.Y * s.Z) < 6 then
+			p.CastShadow = false
+		end
+	end
 	p.Parent = props.Parent or MapKit.root()
 	return p
 end
@@ -70,7 +75,7 @@ function MapKit.light(parent: Instance, kind: string, color: Color3, brightness:
 	l.Color = color
 	l.Brightness = brightness
 	;(l :: any).Range = range
-	l.Shadows = true
+	l.Shadows = false -- shadow-casting lights are the #1 cost in Future lighting; opt in per light
 	if extra then
 		apply(l, extra, {})
 	end
@@ -83,8 +88,8 @@ end
 function MapKit.neon(props: { [string]: any }, brightness: number?, range: number?): BasePart
 	props.Material = Enum.Material.Neon
 	local p = MapKit.part(props)
-	if brightness ~= 0 then
-		MapKit.light(p, "Point", p.Color, brightness or 1.5, range or 14)
+	if brightness and brightness > 0 then
+		MapKit.light(p, "Point", p.Color, brightness, range or 14)
 	end
 	return p
 end
@@ -187,48 +192,91 @@ function MapKit.zone(name: string, cf: CFrame, size: Vector3, grade: { [string]:
 end
 
 -- Moving / spinning platforms ---------------------------------------------
-type Mover = { part: BasePart, origin: CFrame, offset: Vector3, period: number, phase: number, spin: Vector3? }
-local movers: { Mover } = {}
-local moverConnection: RBXScriptConnection? = nil
-
-local function startMovers()
-	if moverConnection then
-		return
-	end
-	moverConnection = RunService.Heartbeat:Connect(function(dt)
-		local t = os.clock()
-		for _, m in movers do
-			if m.part.Parent then
-				local old = m.part.Position
-				local cf = m.origin
-				if m.offset.Magnitude > 0 then
-					local alpha = (math.sin((t / m.period + m.phase) * math.pi * 2) + 1) / 2
-					cf = cf + m.offset * alpha
-				end
-				if m.spin then
-					cf = cf * CFrame.Angles(m.spin.X * t, m.spin.Y * t, m.spin.Z * t)
-				end
-				m.part.CFrame = cf
-				if dt > 0 then
-					m.part.AssemblyLinearVelocity = (m.part.Position - old) / dt
-				end
-				if m.spin then
-					m.part.AssemblyAngularVelocity = m.origin:VectorToWorldSpace(m.spin)
-				end
-			end
-		end
-	end)
-end
-
+-- Motion runs on each client (see client/Animator.luau): smooth, synced to the
+-- server clock, and no per-frame network traffic.
 function MapKit.mover(part: BasePart, offset: Vector3, period: number, phase: number?)
-	table.insert(movers, { part = part, origin = part.CFrame, offset = offset, period = period, phase = phase or 0 })
-	startMovers()
+	part:SetAttribute("AnimOrigin", part.CFrame)
+	part:SetAttribute("AnimOffset", offset)
+	part:SetAttribute("AnimPeriod", period)
+	part:SetAttribute("AnimPhase", phase or 0)
+	CollectionService:AddTag(part, "Animated")
 end
 
 -- spin = radians per second around local X/Y/Z
 function MapKit.spinner(part: BasePart, spin: Vector3)
-	table.insert(movers, { part = part, origin = part.CFrame, offset = Vector3.zero, period = 1, phase = 0, spin = spin })
-	startMovers()
+	part:SetAttribute("AnimOrigin", part.CFrame)
+	part:SetAttribute("AnimSpin", spin)
+	CollectionService:AddTag(part, "Animated")
+end
+
+function MapKit.bob(part: BasePart, studs: number, phase: number?)
+	part:SetAttribute("AnimOrigin", part.CFrame)
+	part:SetAttribute("AnimBob", studs)
+	part:SetAttribute("AnimPhase", phase or math.random())
+	CollectionService:AddTag(part, "Animated")
+end
+
+-- A part that kills on touch on the client (for parts that move client-side).
+function MapKit.clientKill(part: BasePart)
+	CollectionService:AddTag(part, "ClientKill")
+end
+
+-- Light shaft: a soft glowing beam between two points (god rays / spotlights).
+function MapKit.beam(from: Vector3, to: Vector3, color: Color3, width: number, transparency: number?, parent: Instance?): Beam
+	local holder = MapKit.part({ Size = Vector3.one * 0.2, Position = from, Transparency = 1, CanCollide = false, CanQuery = false, CanTouch = false, Parent = parent })
+	local a0 = Instance.new("Attachment")
+	a0.Parent = holder
+	local a1 = Instance.new("Attachment")
+	a1.Position = holder.CFrame:PointToObjectSpace(to)
+	a1.Parent = holder
+	local b = Instance.new("Beam")
+	b.Attachment0 = a0
+	b.Attachment1 = a1
+	b.Color = ColorSequence.new(color)
+	b.LightEmission = 1
+	b.LightInfluence = 0
+	b.Width0 = width * 0.6
+	b.Width1 = width
+	b.FaceCamera = true
+	b.Segments = 1
+	b.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, transparency or 0.55),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	b.Parent = holder
+	return b
+end
+
+-- Outline glow on an interactable (use sparingly: max ~30 per client).
+function MapKit.highlight(target: Instance, color: Color3, fill: number?): Highlight
+	local h = Instance.new("Highlight")
+	h.FillColor = color
+	h.FillTransparency = fill or 0.85
+	h.OutlineColor = color
+	h.OutlineTransparency = 0.1
+	h.DepthMode = Enum.HighlightDepthMode.Occluded
+	h.Parent = target
+	return h
+end
+
+-- Floating ambient motes (fireflies, embers, dust) over an area.
+function MapKit.motes(center: Vector3, size: Vector3, color: Color3, rate: number, parent: Instance?)
+	local area = MapKit.part({ Size = size, Position = center, Transparency = 1, CanCollide = false, CanQuery = false, CanTouch = false, Parent = parent })
+	local e = Instance.new("ParticleEmitter")
+	e.Shape = Enum.ParticleEmitterShape.Box
+	e.ShapeInOut = Enum.ParticleEmitterShapeInOut.Outward
+	e.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+	e.Color = ColorSequence.new(color)
+	e.LightEmission = 1
+	e.LightInfluence = 0
+	e.Rate = rate
+	e.Lifetime = NumberRange.new(4, 7)
+	e.Speed = NumberRange.new(0.3, 1.2)
+	e.SpreadAngle = Vector2.new(180, 180)
+	e.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.2, 0.25), NumberSequenceKeypoint.new(0.8, 0.25), NumberSequenceKeypoint.new(1, 0) })
+	e.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.1), NumberSequenceKeypoint.new(1, 1) })
+	e.Parent = area
+	return e
 end
 
 -- Kill bricks ----------------------------------------------------------------

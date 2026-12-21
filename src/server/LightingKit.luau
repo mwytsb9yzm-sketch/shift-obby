@@ -47,6 +47,8 @@ export type Preset = {
 	Sky: { StarCount: number?, CelestialBodiesShown: boolean?, MoonAngularSize: number?, SunAngularSize: number? }?,
 	FogEnd: number?,
 	FogColor: Color3?,
+	GlobalShadows: boolean?,
+	Clouds: { Cover: number, Density: number, Color: Color3 }?,
 }
 
 function LightingKit.apply(p: Preset)
@@ -61,7 +63,7 @@ function LightingKit.apply(p: Preset)
 	Lighting.EnvironmentSpecularScale = p.EnvironmentSpecularScale or 1
 	Lighting.ExposureCompensation = p.ExposureCompensation or 0
 	Lighting.ShadowSoftness = p.ShadowSoftness or 0.2
-	Lighting.GlobalShadows = true
+	Lighting.GlobalShadows = p.GlobalShadows ~= false
 	if p.FogEnd then
 		Lighting.FogEnd = p.FogEnd
 		Lighting.FogStart = 0
@@ -94,6 +96,19 @@ function LightingKit.apply(p: Preset)
 		for k, v in p.DepthOfField do
 			(dof :: any)[k] = v
 		end
+	end
+
+	if p.Clouds then
+		pcall(function()
+			local terrain = workspace:FindFirstChildOfClass("Terrain")
+			if terrain then
+				local clouds = terrain:FindFirstChildOfClass("Clouds") or Instance.new("Clouds")
+				clouds.Cover = p.Clouds.Cover
+				clouds.Density = p.Clouds.Density
+				clouds.Color = p.Clouds.Color
+				clouds.Parent = terrain
+			end
+		end)
 	end
 
 	local sky = ensure("Sky", "Sky") :: Sky

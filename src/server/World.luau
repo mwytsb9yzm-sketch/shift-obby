@@ -105,7 +105,9 @@ function Segments.spinner(cf: CFrame, d: number): CFrame
 		local center = mid * CFrame.new(0, 2.6, -length / 2 + i * (length / 3))
 		local hub = MapKit.part({ Size = Vector3.new(2, 4, 2), CFrame = center * CFrame.new(0, -0.6, 0), Color = Color3.fromRGB(60, 50, 70), Material = Enum.Material.Metal, Parent = current })
 		hub.CanCollide = false
-		local bar = killPart(center, Vector3.new(16, 1, 1))
+		-- spinning bars animate on the client, so they kill on the client too
+		local bar = MapKit.neon({ Size = Vector3.new(16, 1, 1), CFrame = center, Color = DANGER, CanCollide = false, Parent = current }, 0)
+		MapKit.clientKill(bar)
 		MapKit.spinner(bar, Vector3.new(0, (i % 2 == 0 and 1 or -1) * (1.6 + d * 1.6), 0))
 	end
 	return mid * CFrame.new(0, 0, -length / 2 - 6)
@@ -189,6 +191,7 @@ local function checkpoint(cf: CFrame, stage: number, folder: Instance): BasePart
 	local post = MapKit.part({ Size = Vector3.new(6, 3, 0.5), CFrame = cf * CFrame.new(0, 4, 5.5), Color = Color3.fromRGB(30, 28, 40), Parent = folder })
 	MapKit.sign(post, tostring(stage), Color3.fromRGB(255, 255, 255), Enum.NormalId.Front)
 	MapKit.sign(post, tostring(stage), Color3.fromRGB(255, 255, 255), Enum.NormalId.Back)
+	MapKit.beam(cf.Position + Vector3.new(0, 0.6, 0), cf.Position + Vector3.new(0, 40, 0), Color3.fromRGB(140, 255, 190), 7, 0.8, folder)
 	return pad
 end
 
@@ -242,11 +245,32 @@ function World.build()
 		})
 		mist.CastShadow = false
 		MapKit.kill(mist)
-		if stage % 3 == 0 then
-			MapKit.light(mist, "Surface", mist.Color, 1.5, 30, { Face = Enum.NormalId.Top, Angle = 90 })
+		if stage % 8 == 0 then
+			MapKit.light(mist, "Surface", mist.Color, 1.2, 24, { Face = Enum.NormalId.Top, Angle = 90 })
 		end
 		if stage < Config.TotalStages then
 			result.Checkpoints[stage + 1] = checkpoint(cf, stage + 1, cps)
+		end
+	end
+
+	-- Sky dressing: cloud banks below and floating islands around the climb.
+	-- Big soft shapes in the mid-ground give scale and depth (layering like a matte painting).
+	local decor = MapKit.folder("Decor", root)
+	local drng = Random.new(7)
+	for i = 1, 26 do
+		local p = start.Position:Lerp(cf.Position, i / 26) + Vector3.new(drng:NextNumber(-90, 90), drng:NextNumber(-60, -35), drng:NextNumber(-90, 90))
+		for k = 1, 3 do
+			MapKit.part({ Shape = Enum.PartType.Ball, Size = Vector3.new(drng:NextNumber(26, 44), drng:NextNumber(12, 18), drng:NextNumber(26, 44)), Position = p + Vector3.new(k * 14 - 28, drng:NextNumber(-3, 3), drng:NextNumber(-8, 8)), Color = Color3.fromRGB(255, 245, 240), Material = Enum.Material.SmoothPlastic, Transparency = 0.15, CanCollide = false, CastShadow = false, Parent = decor })
+		end
+	end
+	for i = 1, 10 do
+		local p = start.Position:Lerp(cf.Position, i / 10) + Vector3.new(drng:NextNumber(-120, 120), drng:NextNumber(-10, 30), drng:NextNumber(-120, 120))
+		if (p - start.Position:Lerp(cf.Position, i / 10)).Magnitude > 60 then
+			local r = drng:NextNumber(10, 18)
+			MapKit.part({ Shape = Enum.PartType.Cylinder, Size = Vector3.new(3, r * 2, r * 2), CFrame = CFrame.new(p) * CFrame.Angles(0, 0, math.rad(90)), Color = Color3.fromRGB(120, 170, 80), Material = Enum.Material.Grass, CanCollide = false, Parent = decor })
+			MapKit.part({ Shape = Enum.PartType.Ball, Size = Vector3.new(r * 1.8, r * 1.6, r * 1.8), Position = p - Vector3.new(0, r * 0.7, 0), Color = Color3.fromRGB(150, 120, 100), Material = Enum.Material.Rock, CanCollide = false, Parent = decor })
+			MapKit.part({ Size = Vector3.new(1.2, 7, 1.2), Position = p + Vector3.new(0, 5, 0), Color = Color3.fromRGB(110, 80, 60), Material = Enum.Material.Wood, CanCollide = false, Parent = decor })
+			MapKit.part({ Shape = Enum.PartType.Ball, Size = Vector3.new(7, 6, 7), Position = p + Vector3.new(0, 10, 0), Color = Color3.fromRGB(255, 170, 190), Material = Enum.Material.LeafyGrass, CanCollide = false, Parent = decor })
 		end
 	end
 

@@ -27,6 +27,7 @@ LightingKit.apply({
 	Grade = { Brightness = 0.03, Contrast = 0.1, Saturation = 0.2, TintColor = Color3.fromRGB(255, 246, 236) },
 	SunRays = { Intensity = 0.1, Spread = 0.7 },
 	Sky = { StarCount = 3000, SunAngularSize = 16, MoonAngularSize = 18 },
+	Clouds = { Cover = 0.55, Density = 0.6, Color = Color3.fromRGB(255, 240, 230) },
 })
 
 local world = World.build()

@@ -12,8 +12,10 @@ local Format = require(ReplicatedStorage.Shared.Format)
 local UIKit = require(script.Parent.UIKit)
 local ClientState = require(script.Parent.ClientState)
 local Cinematic = require(script.Parent.Cinematic)
+local Animator = require(script.Parent.Animator)
 
 local player = Players.LocalPlayer
+Animator.start()
 
 UIKit.setTheme({
 	Primary = Color3.fromRGB(255, 175, 70),
@@ -70,6 +72,7 @@ end
 local flash = UIKit.frame(UIKit.screen("Flash", 30), { Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1 })
 
 local worldLabel: TextLabel
+local shift: (string?) -> ()
 
 local function applyLook(instant: boolean)
 	local look = LOOKS[currentWorld]
@@ -85,7 +88,7 @@ local function applyLook(instant: boolean)
 	end
 end
 
-local function shift(to: string?)
+shift = function(to: string?)
 	if os.clock() - lastShift < Config.ShiftCooldown and not to then
 		return
 	end
@@ -139,23 +142,43 @@ end)
 
 -- HUD -------------------------------------------------------------------------
 local hud = UIKit.screen("HUD", 5)
-local stageLabel = UIKit.pill(hud, "#", "good", UDim2.fromOffset(20, 70), 180)
-local coinsLabel = UIKit.pill(hud, "$", "gold", UDim2.fromOffset(20, 124), 180)
-local timerLabel = UIKit.label(hud, "0:00", { Size = UDim2.fromOffset(160, 34), Position = UDim2.new(0.5, 0, 0, 12), AnchorPoint = Vector2.new(0.5, 0), Font = UIKit.Theme.Font })
+local menu = UIKit.screen("Menus", 10)
+local store -- forward-declared for the "+" button
 
-local shiftButton = UIKit.button(hud, "SHIFT", "accent", function()
+local _, coinsCounter = UIKit.currency(hud, "\u{1FA99}", "gold", UDim2.fromOffset(34, 30), function()
+	store.open()
+end, 240)
+
+-- Stage progress: a wide bar at the top centre shows how far up the tower you are
+local progress = UIKit.bar(hud, "good", UDim2.new(0.5, 0, 0, 20), UDim2.fromOffset(420, 40), Vector2.new(0.5, 0))
+local flag = UIKit.frame(progress.Frame, { Size = UDim2.fromOffset(52, 52), Position = UDim2.new(0, -22, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), BackgroundColor3 = UIKit.Theme.Good, ZIndex = 5 })
+UIKit.corner(flag, 26)
+UIKit.stroke(flag, UIKit.darker(UIKit.Theme.Good, 0.55), 3)
+UIKit.label(flag, "\u{1F6A9}", { Size = UDim2.fromScale(0.74, 0.74), Position = UDim2.fromScale(0.13, 0.13), ZIndex = 6, MaxText = 28 }, 0)
+local timerLabel = UIKit.label(hud, "\u{23F1}\u{FE0F} 0:00", { Size = UDim2.fromOffset(180, 30), Position = UDim2.new(0.5, 0, 0, 66), AnchorPoint = Vector2.new(0.5, 0), MaxText = 24 }, 3)
+
+-- Big round SHIFT button, bottom-right where the thumb rests on mobile
+local shiftButton = UIKit.button(hud, "\u{2600}\u{FE0F}", "gold", function()
 	shift()
-end, { Size = UDim2.fromOffset(150, 70), Position = UDim2.new(1, -170, 1, -190) })
-worldLabel = UIKit.label(hud, "SUN", { Size = UDim2.fromOffset(150, 30), Position = UDim2.new(1, -170, 1, -222), TextColor3 = Color3.fromRGB(255, 200, 100) })
-if not UserInputService.TouchEnabled then
-	shiftButton.Text = "SHIFT (Q)"
+end, { Size = UDim2.fromOffset(120, 120), Position = UDim2.new(1, -40, 1, -170), AnchorPoint = Vector2.new(1, 1) }, 54)
+UIKit.corner(shiftButton, 60)
+worldLabel = UIKit.label(hud, "SUN", { Size = UDim2.fromOffset(160, 30), Position = UDim2.new(1, -20, 1, -296), AnchorPoint = Vector2.new(1, 1), TextColor3 = Color3.fromRGB(255, 200, 100), MaxText = 26 }, 3)
+local shiftHint = UIKit.label(hud, UserInputService.TouchEnabled and "TAP TO SHIFT" or "PRESS Q", { Size = UDim2.fromOffset(160, 22), Position = UDim2.new(1, -20, 1, -144), AnchorPoint = Vector2.new(1, 0), Font = UIKit.Theme.BodyFont, MaxText = 16 }, 2)
+local baseShift = shift
+shift = function(to)
+	baseShift(to)
+	local sun = currentWorld == "Sun"
+	shiftButton.Text = sun and "\u{2600}\u{FE0F}" or "\u{1F319}"
+	UIKit.setButtonColor(shiftButton, sun and "gold" or "accent")
 end
+shiftHint.TextTransparency = 0.2
 
 ClientState.watch("Stage", function(v)
-	stageLabel.Text = (v or 1) .. " / " .. Config.TotalStages
+	local stage = v or 1
+	progress.set((stage - 1) / math.max(1, Config.TotalStages - 1), "Stage " .. stage .. " / " .. Config.TotalStages)
 end)
 ClientState.watch("Coins", function(v)
-	coinsLabel.Text = Format.short(v or 0)
+	coinsCounter.set(v or 0)
 end)
 
 local runStartClock = os.clock()
@@ -166,14 +189,12 @@ player.CharacterAdded:Connect(function()
 end)
 task.spawn(function()
 	while true do
-		timerLabel.Text = Format.time(os.clock() - runStartClock)
+		timerLabel.Text = "\u{23F1}\u{FE0F} " .. Format.time(os.clock() - runStartClock)
 		task.wait(0.25)
 	end
 end)
 
 -- Menus -----------------------------------------------------------------------
-local menu = UIKit.screen("Menus", 10)
-
 local function clear(frame: Instance)
 	for _, c in frame:GetChildren() do
 		if c:IsA("GuiObject") then
@@ -182,75 +203,87 @@ local function clear(frame: Instance)
 	end
 end
 
-local trails = UIKit.panel(menu, "Trails", UDim2.fromOffset(660, 440), Vector2.new(190, 200))
+local trails = UIKit.panel(menu, "Trails", UDim2.fromOffset(720, 480), Vector2.new(210, 250), "\u{2728}")
 local buyTrail = Net.func("BuyTrail")
 local function rebuildTrails()
 	clear(trails.Content)
 	local owned = ClientState.get("OwnedTrails") or {}
 	local equipped = ClientState.get("EquippedTrail")
+	local coins = ClientState.get("Coins") or 0
 	local order = 0
-	local function add(name: string, desc: string, price: string, color: Color3, onBuy: () -> ())
+	local function add(info)
 		order += 1
-		UIKit.card(trails.Content, { Title = name, Desc = desc, Price = price, Color = color, Order = order, OnBuy = onBuy })
+		info.Order = order
+		UIKit.card(trails.Content, info)
+	end
+	local function equip(name)
+		local ok, msg = buyTrail:InvokeServer(name)
+		UIKit.toast(msg or "", ok and "good" or "bad")
 	end
 	for _, t in Config.Trails do
 		local isOwned = owned[t.Name] == true
-		add(t.Name, isOwned and "Owned" or "Coins", equipped == t.Name and "EQUIPPED" or (isOwned and "Equip" or Format.short(t.Cost)), t.A, function()
-			local ok, msg = buyTrail:InvokeServer(t.Name)
-			UIKit.toast(msg, ok and "good" or "bad")
-		end)
-	end
-	local hasRainbow = player:GetAttribute("Pass_RainbowTrail")
-	add("Rainbow", "Game pass", equipped == "Rainbow" and "EQUIPPED" or (hasRainbow and "Equip" or UIKit.robux(Config.PassInfo.RainbowTrail.Price)), Color3.fromRGB(255, 120, 200), function()
-		if hasRainbow then
-			local ok, msg = buyTrail:InvokeServer("Rainbow")
-			UIKit.toast(msg, ok and "good" or "bad")
-		else
-			UIKit.promptPass("RainbowTrail")
-		end
-	end)
-	local hasVIP = player:GetAttribute("Pass_VIP")
-	add("VIP Gold", "VIP only", equipped == "VIP Gold" and "EQUIPPED" or (hasVIP and "Equip" or UIKit.robux(Config.PassInfo.VIP.Price)), Color3.fromRGB(255, 205, 70), function()
-		if hasVIP then
-			local ok, msg = buyTrail:InvokeServer("VIP Gold")
-			UIKit.toast(msg, ok and "good" or "bad")
-		else
-			UIKit.promptPass("VIP")
-		end
-	end)
-end
-ClientState.watch("OwnedTrails", rebuildTrails)
-ClientState.watch("EquippedTrail", rebuildTrails)
-
-local store = UIKit.panel(menu, "Store", UDim2.fromOffset(700, 460), Vector2.new(200, 210))
-local function rebuildStore()
-	clear(store.Content)
-	local order = 0
-	local function add(name: string, info, isPass: boolean)
-		order += 1
-		local owned = isPass and player:GetAttribute("Pass_" .. name)
-		UIKit.card(store.Content, {
-			Title = info.Title,
-			Desc = info.Desc,
-			Price = owned and "OWNED" or UIKit.robux(info.Price),
-			Color = info.Color,
-			Order = order,
+		local isEq = equipped == t.Name
+		add({
+			Title = t.Name,
+			Desc = isOwned and "Owned" or "Unlock with coins",
+			Price = isEq and "EQUIPPED" or (isOwned and "Equip" or ("\u{1FA99} " .. Format.short(t.Cost))),
+			Color = t.A,
+			Icon = "\u{2728}",
+			State = isEq and "equipped" or (isOwned and "owned" or (coins >= t.Cost and "buy" or "locked")),
 			OnBuy = function()
-				if isPass then
-					UIKit.promptPass(name)
+				equip(t.Name)
+			end,
+		})
+	end
+	for _, special in { { "Rainbow", "RainbowTrail", "\u{1F308}", Color3.fromRGB(255, 120, 200), "Game pass" }, { "VIP Gold", "VIP", "\u{1F451}", Color3.fromRGB(255, 205, 70), "VIP only" } } do
+		local name, pass, icon, col, desc = special[1], special[2], special[3], special[4], special[5]
+		local has = player:GetAttribute("Pass_" .. pass)
+		local isEq = equipped == name
+		add({
+			Title = name,
+			Desc = desc,
+			Price = isEq and "EQUIPPED" or (has and "Equip" or UIKit.robux(Config.PassInfo[pass].Price)),
+			Color = col,
+			Icon = icon,
+			Badge = (not has) and "PASS" or nil,
+			State = isEq and "equipped" or (has and "owned" or "buy"),
+			OnBuy = function()
+				if has then
+					equip(name)
 				else
-					UIKit.promptProduct(name)
+					UIKit.promptPass(pass)
 				end
 			end,
 		})
 	end
-	add("SkipStage", Config.ProductInfo.SkipStage, false)
-	add("Skip5", Config.ProductInfo.Skip5, false)
-	for _, name in { "VIP", "SpeedCoil", "GravityCoil", "DoubleCoins", "RainbowTrail" } do
-		add(name, Config.PassInfo[name], true)
+end
+ClientState.watch("OwnedTrails", rebuildTrails)
+ClientState.watch("EquippedTrail", rebuildTrails)
+local trailsDirty = false
+ClientState.watch("Coins", function()
+	if trailsDirty then
+		return
 	end
-	add("CoinsSmall", Config.ProductInfo.CoinsSmall, false)
-	add("CoinsLarge", Config.ProductInfo.CoinsLarge, false)
+	trailsDirty = true
+	task.delay(0.6, function()
+		trailsDirty = false
+		rebuildTrails()
+	end)
+end)
+
+store = UIKit.panel(menu, "Store", UDim2.fromOffset(780, 500), Vector2.new(220, 260), "\u{1F6D2}")
+local function rebuildStore()
+	UIKit.storeCards(store.Content, {
+		{ kind = "product", name = "SkipStage", icon = "\u{23ED}\u{FE0F}" },
+		{ kind = "product", name = "Skip5", icon = "\u{1F680}", badge = "BEST" },
+		{ kind = "pass", name = "VIP", icon = "\u{1F451}", badge = "POPULAR" },
+		{ kind = "pass", name = "SpeedCoil", icon = "\u{26A1}" },
+		{ kind = "pass", name = "GravityCoil", icon = "\u{1FA90}" },
+		{ kind = "pass", name = "DoubleCoins", icon = "\u{1F4B0}" },
+		{ kind = "pass", name = "RainbowTrail", icon = "\u{1F308}" },
+		{ kind = "product", name = "CoinsSmall", icon = "\u{1FA99}" },
+		{ kind = "product", name = "CoinsLarge", icon = "\u{1F3E6}", badge = "VALUE" },
+	})
 end
 rebuildStore()
 player.AttributeChanged:Connect(function(attr)
@@ -260,30 +293,31 @@ player.AttributeChanged:Connect(function(attr)
 	end
 end)
 
-UIKit.menuButton(menu, "Trails", "primary", UDim2.new(0, 20, 0.4, 0), trails.toggle)
-UIKit.menuButton(menu, "Store", "gold", UDim2.new(0, 20, 0.4, 60), store.toggle)
-UIKit.menuButton(menu, "Skip", "good", UDim2.new(0, 20, 0.4, 120), function()
+UIKit.tile(menu, "\u{2728}", "Trails", "primary", UDim2.new(0, 30, 0.36, 0), trails.toggle)
+UIKit.tile(menu, "\u{1F6D2}", "Store", "gold", UDim2.new(0, 128, 0.36, 0), store.toggle)
+UIKit.tile(menu, "\u{23ED}\u{FE0F}", "Skip", "good", UDim2.new(0, 30, 0.36, 100), function()
 	UIKit.promptProduct("SkipStage")
 end)
 
 -- "Stuck?" offer after several deaths on one stage
 local offer = UIKit.frame(menu, {
-	Size = UDim2.fromOffset(340, 120),
-	Position = UDim2.new(0.5, 0, 0.72, 0),
+	Size = UDim2.fromOffset(380, 140),
+	Position = UDim2.new(0.5, 0, 0.74, 0),
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	BackgroundColor3 = UIKit.Theme.Dark,
 	Visible = false,
 })
-UIKit.corner(offer, 16)
+UIKit.corner(offer, 18)
 UIKit.stroke(offer, UIKit.Theme.Good, 3)
-UIKit.label(offer, "Stuck? Skip this stage!", { Size = UDim2.new(1, -20, 0, 36), Position = UDim2.fromOffset(10, 8) })
+UIKit.shadow(offer, 18, 5)
+UIKit.label(offer, "\u{1F914} Stuck? Skip this stage!", { Size = UDim2.new(1, -20, 0, 40), Position = UDim2.fromOffset(10, 10), MaxText = 28 }, 2)
 UIKit.button(offer, UIKit.robux(Config.ProductInfo.SkipStage.Price), "good", function()
 	offer.Visible = false
 	UIKit.promptProduct("SkipStage")
-end, { Size = UDim2.new(0.55, -15, 0, 50), Position = UDim2.new(0, 10, 0, 56) })
-UIKit.button(offer, "No thanks", "bad", function()
+end, { Size = UDim2.new(0.58, -15, 0, 58), Position = UDim2.new(0, 10, 0, 64) }, 24)
+UIKit.button(offer, "Keep trying", "disabled", function()
 	offer.Visible = false
-end, { Size = UDim2.new(0.45, -15, 0, 50), Position = UDim2.new(0.55, 5, 0, 56) })
+end, { Size = UDim2.new(0.42, -15, 0, 58), Position = UDim2.new(0.58, 5, 0, 64) }, 20)
 Net.event("OfferSkip").OnClientEvent:Connect(function()
 	offer.Visible = true
 	task.delay(10, function()
@@ -292,15 +326,15 @@ Net.event("OfferSkip").OnClientEvent:Connect(function()
 end)
 
 -- Finish screen
-local finishPanel = UIKit.panel(menu, "You Win!", UDim2.fromOffset(460, 320))
-local finishText = UIKit.label(finishPanel.Content, "", { Size = UDim2.new(1, 0, 0, 130), Font = UIKit.Theme.BodyFont })
-UIKit.button(finishPanel.Content, "Play Again", "good", function()
+local finishPanel = UIKit.panel(menu, "You Win!", UDim2.fromOffset(500, 380), nil, "\u{1F3C6}")
+local finishText = UIKit.label(finishPanel.Content, "", { Size = UDim2.new(1, 0, 0, 160), Font = UIKit.Theme.BodyFont, MaxText = 30, ZIndex = 12 })
+UIKit.button(finishPanel.Content, "\u{1F501} Play Again", "good", function()
 	finishPanel.close()
 	Net.func("RestartRun"):InvokeServer()
-end, { Size = UDim2.new(1, 0, 0, 60) })
+end, { Size = UDim2.new(1, -20, 0, 66), ZIndex = 12 }, 30)
 Net.event("Finished").OnClientEvent:Connect(function(seconds, coins)
 	local best = ClientState.get("BestTime") or 0
-	finishText.Text = string.format("Time: %s\nBest: %s\n+%s coins", Format.time(seconds), Format.time(best > 0 and best or seconds), Format.short(coins))
+	finishText.Text = string.format("\u{23F1}\u{FE0F} Time: %s\n\u{2B50} Best: %s\n\u{1FA99} +%s coins", Format.time(seconds), Format.time(best > 0 and best or seconds), Format.short(coins))
 	finishPanel.open()
 	UIKit.sound("ping", 0.6, 0.8)
 end)
