@@ -83,8 +83,12 @@ local function attach()
 	return true
 end
 
+Guide.enabled = true
 function Guide.set(target: BasePart?, color: Color3?, icon: string?)
 	ensure()
+	if not Guide.enabled then
+		target = nil
+	end
 	local b = beam :: Beam
 	local m = marker :: BillboardGui
 	if target == current and target ~= nil then

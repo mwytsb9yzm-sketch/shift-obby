@@ -44,8 +44,66 @@ function Net.event(name: string): RemoteEvent
 	return get(name, "RemoteEvent") :: RemoteEvent
 end
 
+-- Server-side protection for every RemoteFunction handler, applied automatically
+-- when a script writes  Net.func("X").OnServerInvoke = fn :
+--   * rate limit: one call per COOLDOWN per player per remote (stops exploiters
+--     spamming Rebirth/Respawn/Teleport remotes and lagging the server)
+--   * errors inside a handler are caught and logged instead of being thrown
+--     back to the client (no server internals leak, no stuck client waits)
+local COOLDOWN = 0.25
+local lastCall: { [Player]: { [string]: number } } = {}
+
+local function protect(name: string, handler: (...any) -> ...any)
+	return function(player: Player, ...)
+		local calls = lastCall[player]
+		if not calls then
+			calls = {}
+			lastCall[player] = calls
+		end
+		local now = os.clock()
+		if now - (calls[name] or -math.huge) < COOLDOWN then
+			return false, "Slow down!"
+		end
+		calls[name] = now
+		local result = table.pack(pcall(handler, player, ...))
+		if not result[1] then
+			warn("[Net] " .. name .. " failed for " .. player.Name .. ": " .. tostring(result[2]))
+			return false, "Something went wrong, try again"
+		end
+		return table.unpack(result, 2, result.n)
+	end
+end
+
+if RunService:IsServer() then
+	game:GetService("Players").PlayerRemoving:Connect(function(p)
+		lastCall[p] = nil
+	end)
+end
+
 function Net.func(name: string): RemoteFunction
-	return get(name, "RemoteFunction") :: RemoteFunction
+	local inst = get(name, "RemoteFunction") :: RemoteFunction
+	if not RunService:IsServer() then
+		return inst
+	end
+	-- proxy: wrap OnServerInvoke on assignment, forward everything else
+	return setmetatable({}, {
+		__index = function(_, key)
+			local v = (inst :: any)[key]
+			if type(v) == "function" then
+				return function(_, ...)
+					return v(inst, ...)
+				end
+			end
+			return v
+		end,
+		__newindex = function(_, key, value)
+			if key == "OnServerInvoke" and type(value) == "function" then
+				(inst :: any).OnServerInvoke = protect(name, value)
+			else
+				(inst :: any)[key] = value
+			end
+		end,
+	}) :: any
 end
 
 return Net

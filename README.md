@@ -73,3 +73,12 @@ Lighting Technology is set to **Future** in the place file. Each zone's colour g
 - Confetti burst on big wins (finishing, escaping, surviving, rebirthing).
 - Reward amounts live in `Config.Rewards` (src/shared/Config.luau). Keep them well below your Robux packs.
 - Re-tested in the headless simulator: zero script errors; gifts can't be claimed early, twice, or with bad input; the daily reward only works once per day.
+
+## v4 changes (launch readiness)
+
+- **See HANDOFF.md** for a step-by-step publish guide for a Roblox developer: which IDs to create, a test checklist and Roblox's launch requirements.
+- Session-locked saving: server hopping can no longer load an old save. Older saves upgrade automatically.
+- Every remote is rate-limited and error-safe.
+- Settings menu (gear, top-right): low-graphics mode, sound on/off, guide path on/off, and a box for redeem codes.
+- Redeem codes, badge hooks, and Roblox analytics (onboarding funnel and economy events).
+- Fixed: turning a setting off didn't save.

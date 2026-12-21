@@ -82,6 +82,13 @@ Config.Rewards = {
 	Daily = { 25, 40, 60, 80, 100, 150, 300 },
 }
 
+-- Redeem codes (Settings > code box). Codes are case-insensitive, one use per player.
+-- Add new ones for updates/milestones and post them on your group/socials.
+Config.Codes = { LAUNCH = 150, SHIFT = 100 }
+
+-- Badge IDs from the Creator Dashboard (Associated Items > Badges). 0 = not created yet (skipped).
+Config.Badges = { Welcome = 0, Stage10 = 0, Finished = 0 }
+
 return Config
 ]]></string>
         </Properties>
@@ -181,8 +188,66 @@ function Net.event(name: string): RemoteEvent
 	return get(name, "RemoteEvent") :: RemoteEvent
 end
 
+-- Server-side protection for every RemoteFunction handler, applied automatically
+-- when a script writes  Net.func("X").OnServerInvoke = fn :
+--   * rate limit: one call per COOLDOWN per player per remote (stops exploiters
+--     spamming Rebirth/Respawn/Teleport remotes and lagging the server)
+--   * errors inside a handler are caught and logged instead of being thrown
+--     back to the client (no server internals leak, no stuck client waits)
+local COOLDOWN = 0.25
+local lastCall: { [Player]: { [string]: number } } = {}
+
+local function protect(name: string, handler: (...any) -> ...any)
+	return function(player: Player, ...)
+		local calls = lastCall[player]
+		if not calls then
+			calls = {}
+			lastCall[player] = calls
+		end
+		local now = os.clock()
+		if now - (calls[name] or -math.huge) < COOLDOWN then
+			return false, "Slow down!"
+		end
+		calls[name] = now
+		local result = table.pack(pcall(handler, player, ...))
+		if not result[1] then
+			warn("[Net] " .. name .. " failed for " .. player.Name .. ": " .. tostring(result[2]))
+			return false, "Something went wrong, try again"
+		end
+		return table.unpack(result, 2, result.n)
+	end
+end
+
+if RunService:IsServer() then
+	game:GetService("Players").PlayerRemoving:Connect(function(p)
+		lastCall[p] = nil
+	end)
+end
+
 function Net.func(name: string): RemoteFunction
-	return get(name, "RemoteFunction") :: RemoteFunction
+	local inst = get(name, "RemoteFunction") :: RemoteFunction
+	if not RunService:IsServer() then
+		return inst
+	end
+	-- proxy: wrap OnServerInvoke on assignment, forward everything else
+	return setmetatable({}, {
+		__index = function(_, key)
+			local v = (inst :: any)[key]
+			if type(v) == "function" then
+				return function(_, ...)
+					return v(inst, ...)
+				end
+			end
+			return v
+		end,
+		__newindex = function(_, key, value)
+			if key == "OnServerInvoke" and type(value) == "function" then
+				(inst :: any).OnServerInvoke = protect(name, value)
+			else
+				(inst :: any)[key] = value
+			end
+		end,
+	}) :: any
 end
 
 return Net
@@ -207,6 +272,11 @@ return Net
 -- * If a player's data cannot be loaded, they are kicked instead of being
 --   given blank data (which would overwrite their real save).
 -- * Every change is pushed to that player's client through the "DataSync" remote.
+-- * Session locking: a save is stamped with this server's JobId. If a player
+--   hops servers faster than the old server can save, the new server waits
+--   for the lock to be released instead of loading stale data (the classic
+--   "I lost my progress after rejoining" bug). Stale locks expire after
+--   LOCK_EXPIRE seconds in case a server crashed.
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -226,6 +296,25 @@ local store: DataStore? = nil
 local syncRemote: RemoteEvent
 local AUTOSAVE_SECONDS = 120
 local RETRIES = 4
+local LOCK_EXPIRE = 300 -- a lock older than this belongs to a dead server
+local LOCK_WAIT = 6 -- tries (x ~2s) to wait for another server to let go
+
+local function jobId(): string
+	local id = game.JobId
+	return (id ~= nil and id ~= "") and id or "studio"
+end
+
+-- Saved shape: { Data = {...}, Lock = { Job = string, Time = number } | nil }
+-- (older saves were the bare data table; those are upgraded on load)
+local function unwrap(saved)
+	if type(saved) ~= "table" then
+		return nil, nil
+	end
+	if saved.Data ~= nil and type(saved.Data) == "table" then
+		return saved.Data, saved.Lock
+	end
+	return saved, nil
+end
 
 local function deepCopy(value: any): any
 	if type(value) ~= "table" then
@@ -292,22 +381,48 @@ end
 local function load(player: Player)
 	local data
 	if store then
-		local ok, result = withRetries(function()
-			return (store :: DataStore):GetAsync(keyFor(player))
-		end)
-		if not ok then
-			warn("[DataService] Could not load data for", player.Name, result)
-			if RunService:IsStudio() then
-				-- Studio without API access: play with temporary data, never save it.
-				warn("[DataService] Using temporary data in Studio (enable API access to test saving).")
-				DataService.NoSave[player] = true
-				result = nil
-			else
-				player:Kick("We couldn't load your save right now. Please rejoin in a minute — your progress is safe.")
+		local loaded, lockedOut = nil, false
+		for attempt = 1, LOCK_WAIT do
+			lockedOut = false
+			local ok, result = withRetries(function()
+				local value
+				;(store :: DataStore):UpdateAsync(keyFor(player), function(saved)
+					local d, lock = unwrap(saved)
+					if lock and lock.Job ~= jobId() and os.time() - (lock.Time or 0) < LOCK_EXPIRE then
+						lockedOut = true
+						return nil -- don't write; another server still owns this save
+					end
+					value = d
+					return { Data = d, Lock = { Job = jobId(), Time = os.time() } }
+				end)
+				return value
+			end)
+			if not ok then
+				warn("[DataService] Could not load data for", player.Name, result)
+				if RunService:IsStudio() then
+					-- Studio without API access: play with temporary data, never save it.
+					warn("[DataService] Using temporary data in Studio (enable API access to test saving).")
+					DataService.NoSave[player] = true
+					break
+				else
+					player:Kick("We couldn't load your save right now. Please rejoin in a minute — your progress is safe.")
+					return
+				end
+			end
+			if not lockedOut then
+				loaded = result
+				break
+			end
+			if not player.Parent then
 				return
 			end
+			task.wait(2)
 		end
-		data = result
+		if lockedOut then
+			player:Kick("Your save is still being written by your last server. Please rejoin in a moment — your progress is safe.")
+			return
+		end
+		data = loaded
 	end
 	if type(data) ~= "table" then
 		data = deepCopy(DataService.Template)
@@ -315,7 +430,11 @@ local function load(player: Player)
 	end
 	reconcile(data, DataService.Template)
 	data.LastJoin = os.time()
+	DataService.Profiles[player] = data
 	if not player.Parent then
+		-- left while loading: release the lock we just took
+		DataService.Save(player, true)
+		DataService.Profiles[player] = nil
 		return
 	end
 	DataService.Profiles[player] = data
@@ -324,16 +443,27 @@ local function load(player: Player)
 	DataService.Loaded:Fire(player, data)
 end
 
-function DataService.Save(player: Player): boolean
+function DataService.Save(player: Player, release: boolean?): boolean
 	local data = DataService.Profiles[player]
 	if not data or not store or DataService.NoSave[player] then
 		return data ~= nil
 	end
+	local stolen = false
 	local ok, err = withRetries(function()
-		(store :: DataStore):UpdateAsync(keyFor(player), function()
-			return data
+		(store :: DataStore):UpdateAsync(keyFor(player), function(saved)
+			local _, lock = unwrap(saved)
+			if lock and lock.Job ~= jobId() and os.time() - (lock.Time or 0) < LOCK_EXPIRE then
+				-- another server took over this save (we were too slow); never overwrite it
+				stolen = true
+				return nil
+			end
+			return { Data = data, Lock = (not release) and { Job = jobId(), Time = os.time() } or nil }
 		end)
 	end)
+	if stolen then
+		warn("[DataService] Save skipped for", player.Name, "- another server owns the session")
+		return false
+	end
 	if not ok then
 		warn("[DataService] Save failed for", player.Name, err)
 	end
@@ -405,7 +535,7 @@ function DataService.Init(storeName: string, template: { [string]: any }, leader
 	end
 
 	Players.PlayerRemoving:Connect(function(player)
-		DataService.Save(player)
+		DataService.Save(player, true)
 		DataService.Profiles[player] = nil
 		DataService.NoSave[player] = nil
 	end)
@@ -418,7 +548,7 @@ function DataService.Init(storeName: string, template: { [string]: any }, leader
 		for _, p in Players:GetPlayers() do
 			pending += 1
 			task.spawn(function()
-				DataService.Save(p)
+				DataService.Save(p, true)
 				pending -= 1
 			end)
 		end
@@ -443,6 +573,158 @@ return DataService
         </Properties>
       </Item>
       <Item class="ModuleScript" referent="9">
+        <Properties>
+          <string name="Name">LaunchService</string>
+          <string name="Source"><![CDATA[-- LaunchService: the "live game" features every published Roblox game needs.
+--   * Codes:     Config.Codes = { LAUNCH = 250 } -> players redeem once each (case-insensitive)
+--   * Badges:    Config.Badges = { Welcome = 0, ... } (0 = not set up yet, skipped safely)
+--   * Analytics: onboarding funnel + economy events for the Creator Dashboard
+--   * Settings:  per-player settings (low graphics, sound, guide) saved with their data
+-- Every Roblox API call is wrapped in pcall, so a missing ID or a Roblox outage
+-- never breaks gameplay.
+local Players = game:GetService("Players")
+local BadgeService = game:GetService("BadgeService")
+
+local Net = require(game:GetService("ReplicatedStorage").Shared.Net)
+local DataService = require(script.Parent.DataService)
+
+local Launch = {}
+
+local cfg: any = {}
+local funnelDone: { [Player]: { [number]: boolean } } = {}
+
+local SETTINGS = { LowGraphics = "boolean", Sound = "boolean", Guide = "boolean" }
+
+function Launch.ExtendTemplate(template)
+	template.RedeemedCodes = template.RedeemedCodes or {}
+	template.Settings = template.Settings or { LowGraphics = false, Sound = true, Guide = true }
+	template.Badges = template.Badges or {}
+	return template
+end
+
+-- Award a badge by its Config.Badges name (once per player; no-op if the ID is 0)
+function Launch.badge(player: Player, name: string)
+	local id = cfg.Badges and cfg.Badges[name]
+	local data = DataService.Get(player)
+	if not id or id <= 0 or not data or data.Badges[name] then
+		return
+	end
+	task.spawn(function()
+		local ok, err = pcall(function()
+			BadgeService:AwardBadge(player.UserId, id)
+		end)
+		if ok then
+			data.Badges[name] = true
+		else
+			warn("[Launch] Badge", name, "failed:", err)
+		end
+	end)
+end
+
+-- Onboarding funnel (Creator Dashboard > Analytics > Funnels). Steps must be
+-- logged in order 1, 2, 3... and only once per session.
+function Launch.funnel(player: Player, step: number, stepName: string)
+	local done = funnelDone[player]
+	if not done or done[step] then
+		return
+	end
+	done[step] = true
+	pcall(function()
+		game:GetService("AnalyticsService"):LogOnboardingFunnelStepEvent(player, step, stepName)
+	end)
+end
+
+-- Economy events (Creator Dashboard > Analytics > Economy): where currency comes from and goes
+function Launch.economy(player: Player, isSource: boolean, amount: number, reason: string, sku: string?)
+	local data = DataService.Get(player)
+	if not data or not cfg.Currency or amount <= 0 then
+		return
+	end
+	pcall(function()
+		game:GetService("AnalyticsService"):LogEconomyEvent(
+			player,
+			isSource and Enum.AnalyticsEconomyFlowType.Source or Enum.AnalyticsEconomyFlowType.Sink,
+			cfg.Currency,
+			amount,
+			tonumber(data[cfg.Currency]) or 0,
+			reason,
+			sku
+		)
+	end)
+end
+
+function Launch.Init(gameConfig)
+	cfg = {
+		Codes = gameConfig.Codes or {},
+		Badges = gameConfig.Badges or {},
+		Currency = gameConfig.Rewards and gameConfig.Rewards.Currency,
+	}
+
+	Net.func("RedeemCode").OnServerInvoke = function(player: Player, code: any)
+		local data = DataService.Get(player)
+		if not data then
+			return false, "Data still loading"
+		end
+		if type(code) ~= "string" or #code == 0 or #code > 30 then
+			return false, "Type a code first"
+		end
+		local key = string.upper((code:gsub("%s", "")))
+		local amount = cfg.Codes[key]
+		if not amount then
+			return false, "That code doesn't exist (or expired)"
+		end
+		if data.RedeemedCodes[key] then
+			return false, "You already used this code"
+		end
+		data.RedeemedCodes[key] = true
+		DataService.Touch(player, "RedeemedCodes")
+		DataService.Increment(player, cfg.Currency, amount)
+		Launch.economy(player, true, amount, "Gameplay", "Code_" .. key)
+		return true, "Code redeemed: +" .. amount .. "!"
+	end
+
+	Net.func("SaveSettings").OnServerInvoke = function(player: Player, settings: any)
+		local data = DataService.Get(player)
+		if not data or type(settings) ~= "table" then
+			return false
+		end
+		local clean = {}
+		for k, kind in SETTINGS do
+			local v = settings[k]
+			if type(v) == kind then
+				clean[k] = v
+			else
+				clean[k] = data.Settings[k]
+			end
+		end
+		DataService.Set(player, "Settings", clean)
+		return true
+	end
+
+	local function setup(player: Player)
+		funnelDone[player] = {}
+		Launch.funnel(player, 1, "Joined")
+		task.spawn(function()
+			if DataService.WaitFor(player, 30) then
+				Launch.funnel(player, 2, "Data loaded")
+				Launch.badge(player, "Welcome")
+			end
+		end)
+	end
+	Players.PlayerAdded:Connect(setup)
+	for _, p in Players:GetPlayers() do
+		setup(p)
+	end
+	Players.PlayerRemoving:Connect(function(p)
+		funnelDone[p] = nil
+	end)
+end
+
+return Launch
+]]></string>
+        </Properties>
+      </Item>
+      <Item class="ModuleScript" referent="10">
         <Properties>
           <string name="Name">LightingKit</string>
           <string name="Source"><![CDATA[-- LightingKit: film-style lighting presets.
@@ -570,7 +852,7 @@ return LightingKit
 ]]></string>
         </Properties>
       </Item>
-      <Item class="Script" referent="10">
+      <Item class="Script" referent="11">
         <Properties>
           <string name="Name">Main</string>
           <token name="RunContext">0</token>
@@ -585,6 +867,7 @@ local Net = require(ReplicatedStorage.Shared.Net)
 local DataService = require(Server.DataService)
 local Monetization = require(Server.MonetizationService)
 local Rewards = require(Server.RewardsService)
+local Launch = require(Server.LaunchService)
 local MapKit = require(Server.MapKit)
 local LightingKit = require(Server.LightingKit)
 local World = require(Server.World)
@@ -609,7 +892,7 @@ LightingKit.apply({
 
 local world = World.build()
 
-local template = Rewards.ExtendTemplate(Monetization.ExtendTemplate({
+local template = Launch.ExtendTemplate(Rewards.ExtendTemplate(Monetization.ExtendTemplate({
 	Stage = 1,
 	MaxStage = 1,
 	Coins = 0,
@@ -617,7 +900,7 @@ local template = Rewards.ExtendTemplate(Monetization.ExtendTemplate({
 	OwnedTrails = { Sunbeam = true },
 	EquippedTrail = "Sunbeam",
 	BestTime = 0,
-}))
+})))
 DataService.Init(Config.DataStore, template, { "Stage", "Wins" })
 
 local toast = Net.event("Toast")
@@ -814,6 +1097,14 @@ for stage, pad in world.Checkpoints do
 		end
 		DataService.Set(player, "Stage", stage)
 		deathsOnStage[player] = 0
+		if stage == 2 then
+			Launch.funnel(player, 3, "Reached stage 2")
+		elseif stage == 5 then
+			Launch.funnel(player, 4, "Reached stage 5")
+		elseif stage == 10 then
+			Launch.funnel(player, 5, "Reached stage 10")
+			Launch.badge(player, "Stage10")
+		end
 		if stage > data.MaxStage then
 			DataService.Set(player, "MaxStage", stage)
 			local coins = Config.stageCoins(stage) * coinMult(player)
@@ -840,6 +1131,8 @@ world.FinishSensor.Touched:Connect(function(hit)
 		DataService.Set(player, "BestTime", math.floor(elapsed))
 	end
 	finished:FireClient(player, math.floor(elapsed), coins)
+	Launch.badge(player, "Finished")
+	Launch.funnel(player, 6, "Finished the obby")
 end)
 
 -- Remotes -----------------------------------------------------------------------
@@ -918,11 +1211,12 @@ end
 
 Monetization.Init(Config)
 Rewards.Init(Config)
+Launch.Init(Config)
 print("[ShiftObby] Server ready")
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="11">
+      <Item class="ModuleScript" referent="12">
         <Properties>
           <string name="Name">MapKit</string>
           <string name="Source"><![CDATA[-- MapKit: helpers for building good-looking maps from code.
@@ -1248,7 +1542,7 @@ return MapKit
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="12">
+      <Item class="ModuleScript" referent="13">
         <Properties>
           <string name="Name">MonetizationService</string>
           <string name="Source"><![CDATA[-- MonetizationService: game passes, developer products and timed boosts.
@@ -1423,7 +1717,7 @@ return Monetization
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="13">
+      <Item class="ModuleScript" referent="14">
         <Properties>
           <string name="Name">RewardsService</string>
           <string name="Source"><![CDATA[-- RewardsService: free rewards that bring players back and keep them playing.
@@ -1558,7 +1852,7 @@ return Rewards
 ]]></string>
         </Properties>
       </Item>
-      <Item class="ModuleScript" referent="14">
+      <Item class="ModuleScript" referent="15">
         <Properties>
           <string name="Name">World</string>
           <string name="Source"><![CDATA[-- Shift Obby world: 40 procedurally laid-out stages climbing into the sky.
@@ -1862,24 +2156,24 @@ return World
       </Item>
     </Item>
   </Item>
-  <Item class="SoundService" referent="15">
+  <Item class="SoundService" referent="16">
     <Properties>
       <string name="Name">SoundService</string>
     </Properties>
   </Item>
-  <Item class="StarterPlayer" referent="16">
+  <Item class="StarterPlayer" referent="17">
     <Properties>
       <string name="Name">StarterPlayer</string>
     </Properties>
-    <Item class="StarterPlayerScripts" referent="17">
+    <Item class="StarterPlayerScripts" referent="18">
       <Properties>
         <string name="Name">StarterPlayerScripts</string>
       </Properties>
-      <Item class="Folder" referent="18">
+      <Item class="Folder" referent="19">
         <Properties>
           <string name="Name">Client</string>
         </Properties>
-        <Item class="ModuleScript" referent="19">
+        <Item class="ModuleScript" referent="20">
           <Properties>
             <string name="Name">Animator</string>
             <string name="Source"><![CDATA[-- Animator: runs moving / spinning / bobbing parts on the client.
@@ -1971,7 +2265,7 @@ return Animator
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="20">
+        <Item class="ModuleScript" referent="21">
           <Properties>
             <string name="Name">Cinematic</string>
             <string name="Source"><![CDATA[-- Cinematic: the film tricks on the client.
@@ -2163,7 +2457,7 @@ return Cinematic
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="21">
+        <Item class="ModuleScript" referent="22">
           <Properties>
             <string name="Name">ClientState</string>
             <string name="Source"><![CDATA[-- ClientState: local mirror of this player's saved data, kept in sync by the server.
@@ -2239,7 +2533,7 @@ return ClientState
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="22">
+        <Item class="ModuleScript" referent="23">
           <Properties>
             <string name="Name">Guide</string>
             <string name="Source"><![CDATA[-- Guide: a glowing path from the player to "where to go next", plus a bouncing
@@ -2327,8 +2621,12 @@ local function attach()
 	return true
 end
 
+Guide.enabled = true
 function Guide.set(target: BasePart?, color: Color3?, icon: string?)
 	ensure()
+	if not Guide.enabled then
+		target = nil
+	end
 	local b = beam :: Beam
 	local m = marker :: BillboardGui
 	if target == current and target ~= nil then
@@ -2372,7 +2670,7 @@ return Guide
 ]]></string>
           </Properties>
         </Item>
-        <Item class="LocalScript" referent="23">
+        <Item class="LocalScript" referent="24">
           <Properties>
             <string name="Name">Main</string>
             <string name="Source"><![CDATA[-- Shift Obby — client: world shifting, lighting swap, HUD, shops.
@@ -2392,6 +2690,7 @@ local Cinematic = require(script.Parent.Cinematic)
 local Animator = require(script.Parent.Animator)
 local RewardsUI = require(script.Parent.RewardsUI)
 local Guide = require(script.Parent.Guide)
+local SettingsUI = require(script.Parent.SettingsUI)
 
 local player = Players.LocalPlayer
 Animator.start()
@@ -2678,6 +2977,7 @@ UIKit.tile(menu, "\u{23ED}\u{FE0F}", "Skip", "good", UDim2.new(0, 30, 0.36, 100)
 	UIKit.promptProduct("SkipStage")
 end)
 
+SettingsUI.start(menu)
 RewardsUI.start(menu, UDim2.new(0, 128, 0.36, 100), "\u{1FA99}")
 
 -- Guide path to the next checkpoint for the first stages (teaches "follow the
@@ -2752,7 +3052,7 @@ end)
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="24">
+        <Item class="ModuleScript" referent="25">
           <Properties>
             <string name="Name">RewardsUI</string>
             <string name="Source"><![CDATA[-- RewardsUI: the Gifts menu (playtime gifts) and the daily login calendar.
@@ -2925,7 +3225,165 @@ return RewardsUI
 ]]></string>
           </Properties>
         </Item>
-        <Item class="ModuleScript" referent="25">
+        <Item class="ModuleScript" referent="26">
+          <Properties>
+            <string name="Name">SettingsUI</string>
+            <string name="Source"><![CDATA[-- SettingsUI: gear button (top-right) with
+--   * Low graphics: turns off particles, light beams and heavy post effects
+--     (for older phones; a big share of Roblox players are on low-end mobile)
+--   * Sound effects on/off
+--   * Guide path on/off
+--   * Redeem a code
+-- Settings are saved with the player's data, so they stick between sessions.
+local Lighting = game:GetService("Lighting")
+
+local Net = require(game:GetService("ReplicatedStorage").Shared.Net)
+local UIKit = require(script.Parent.UIKit)
+local ClientState = require(script.Parent.ClientState)
+local Guide = require(script.Parent.Guide)
+
+local SettingsUI = {}
+
+local settings = { LowGraphics = false, Sound = true, Guide = true }
+local saved: { [Instance]: any } = setmetatable({}, { __mode = "k" })
+local lowConn: RBXScriptConnection? = nil
+
+local function lowGfxOne(inst: Instance, low: boolean)
+	if inst:IsA("ParticleEmitter") or (inst:IsA("Beam") and inst.Name ~= "GuideBeam") then
+		if low then
+			if saved[inst] == nil then
+				saved[inst] = inst.Enabled
+			end
+			inst.Enabled = false
+		elseif saved[inst] ~= nil then
+			inst.Enabled = saved[inst]
+			saved[inst] = nil
+		end
+	end
+end
+
+local function applyGraphics()
+	local low = settings.LowGraphics
+	for _, d in workspace:GetDescendants() do
+		lowGfxOne(d, low)
+	end
+	for _, e in Lighting:GetChildren() do
+		if e:IsA("BloomEffect") or e:IsA("SunRaysEffect") or e:IsA("DepthOfFieldEffect") then
+			if low then
+				if saved[e] == nil then
+					saved[e] = e.Enabled
+				end
+				e.Enabled = false
+			elseif saved[e] ~= nil then
+				e.Enabled = saved[e]
+				saved[e] = nil
+			end
+		end
+	end
+	if lowConn then
+		lowConn:Disconnect()
+		lowConn = nil
+	end
+	if low then
+		-- effects spawned later (new rounds, purchases) are switched off too
+		lowConn = workspace.DescendantAdded:Connect(function(d)
+			lowGfxOne(d, true)
+		end)
+	end
+end
+
+local function apply()
+	UIKit.muted = not settings.Sound
+	Guide.enabled = settings.Guide
+	applyGraphics()
+end
+
+local function toggleRow(parent: Instance, order: number, icon: string, text: string, key: string)
+	local row = UIKit.frame(parent, { Size = UDim2.new(1, -20, 0, 64), BackgroundColor3 = UIKit.Theme.Dark, LayoutOrder = order, ZIndex = 12 })
+	UIKit.corner(row, 14)
+	UIKit.label(row, icon .. "  " .. text, { Size = UDim2.new(0.62, 0, 0, 34), Position = UDim2.new(0, 16, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5), TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 13, MaxText = 26 }, 2)
+	local button
+	button = UIKit.button(row, "", "good", function()
+		settings[key] = not settings[key]
+		apply()
+		SettingsUI.refresh()
+		Net.func("SaveSettings"):InvokeServer(settings)
+	end, { Size = UDim2.new(0.3, 0, 0, 46), Position = UDim2.new(1, -12, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5), ZIndex = 13 }, 22)
+	return button
+end
+
+local buttons: { [string]: TextButton } = {}
+
+function SettingsUI.refresh()
+	for key, b in buttons do
+		local on = settings[key]
+		b.Text = on and "ON" or "OFF"
+		UIKit.setButtonColor(b, on and "good" or "disabled")
+	end
+end
+
+function SettingsUI.start(menu: ScreenGui)
+	local panel = UIKit.panel(menu, "Settings", UDim2.fromOffset(560, 470), nil, "\u{2699}\u{FE0F}")
+	buttons.LowGraphics = toggleRow(panel.Content, 1, "\u{1F4F1}", "Low graphics", "LowGraphics")
+	buttons.Sound = toggleRow(panel.Content, 2, "\u{1F50A}", "Sound effects", "Sound")
+	buttons.Guide = toggleRow(panel.Content, 3, "\u{1F9ED}", "Guide path", "Guide")
+
+	-- Codes: the classic "follow us for codes" growth loop
+	local codeRow = UIKit.frame(panel.Content, { Size = UDim2.new(1, -20, 0, 64), BackgroundColor3 = UIKit.Theme.Dark, LayoutOrder = 4, ZIndex = 12 })
+	UIKit.corner(codeRow, 14)
+	local box = Instance.new("TextBox")
+	box.Name = "CodeBox"
+	box.PlaceholderText = "Enter code"
+	box.Text = ""
+	box.ClearTextOnFocus = false
+	box.Font = UIKit.Theme.BodyFont
+	box.TextScaled = true
+	box.TextColor3 = Color3.new(1, 1, 1)
+	box.PlaceholderColor3 = UIKit.Theme.Muted
+	box.BackgroundColor3 = Color3.fromRGB(10, 10, 16)
+	box.Size = UDim2.new(0.62, -10, 0, 44)
+	box.Position = UDim2.new(0, 12, 0.5, 0)
+	box.AnchorPoint = Vector2.new(0, 0.5)
+	box.ZIndex = 13
+	box.Parent = codeRow
+	UIKit.corner(box, 10)
+	UIKit.padding(box, 8)
+	UIKit.button(codeRow, "\u{1F381} Redeem", "gold", function()
+		local ok, msg = Net.func("RedeemCode"):InvokeServer(box.Text)
+		UIKit.toast(msg or "", ok and "gold" or "bad")
+		if ok then
+			box.Text = ""
+			UIKit.confetti(40)
+		end
+	end, { Size = UDim2.new(0.34, 0, 0, 46), Position = UDim2.new(1, -12, 0.5, 0), AnchorPoint = Vector2.new(1, 0.5), ZIndex = 13 }, 22)
+
+	local gear = UIKit.button(menu, "\u{2699}\u{FE0F}", Color3.fromRGB(120, 125, 140), panel.toggle, {
+		Size = UDim2.fromOffset(60, 60),
+		Position = UDim2.new(1, -24, 0, 24),
+		AnchorPoint = Vector2.new(1, 0),
+	}, 30)
+	UIKit.corner(gear, 30)
+
+	ClientState.watch("Settings", function(v)
+		if type(v) == "table" then
+			for k in settings do
+				if type(v[k]) == "boolean" then
+					settings[k] = v[k]
+				end
+			end
+			apply()
+			SettingsUI.refresh()
+		end
+	end)
+	SettingsUI.refresh()
+	return panel
+end
+
+return SettingsUI
+]]></string>
+          </Properties>
+        </Item>
+        <Item class="ModuleScript" referent="27">
           <Properties>
             <string name="Name">UIKit</string>
             <string name="Source"><![CDATA[-- UIKit v2: polished, responsive game UI built from code.
@@ -3002,7 +3460,11 @@ local SOUNDS = {
 	land = "rbxasset://sounds/action_jump_land.mp3",
 	splash = "rbxasset://sounds/impact_water.mp3",
 }
+UIKit.muted = false
 function UIKit.sound(name: string, volume: number?, pitch: number?)
+	if UIKit.muted then
+		return
+	end
 	local s = Instance.new("Sound")
 	s.SoundId = SOUNDS[name] or name
 	s.Volume = volume or 0.5
@@ -3012,6 +3474,8 @@ function UIKit.sound(name: string, volume: number?, pitch: number?)
 	s.Ended:Once(function()
 		s:Destroy()
 	end)
+	-- if a sound never loads, Ended never fires: clean up anyway
+	game:GetService("Debris"):AddItem(s, 6)
 end
 
 -- Primitives -------------------------------------------------------------------
@@ -3706,7 +4170,7 @@ return UIKit
       </Item>
     </Item>
   </Item>
-  <Item class="Workspace" referent="26">
+  <Item class="Workspace" referent="28">
     <Properties>
       <string name="Name">Workspace</string>
       <bool name="NeedsPivotMigration">false</bool>

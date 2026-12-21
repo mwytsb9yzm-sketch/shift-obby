@@ -9,6 +9,7 @@ local Net = require(ReplicatedStorage.Shared.Net)
 local DataService = require(Server.DataService)
 local Monetization = require(Server.MonetizationService)
 local Rewards = require(Server.RewardsService)
+local Launch = require(Server.LaunchService)
 local MapKit = require(Server.MapKit)
 local LightingKit = require(Server.LightingKit)
 local World = require(Server.World)
@@ -33,7 +34,7 @@ LightingKit.apply({
 
 local world = World.build()
 
-local template = Rewards.ExtendTemplate(Monetization.ExtendTemplate({
+local template = Launch.ExtendTemplate(Rewards.ExtendTemplate(Monetization.ExtendTemplate({
 	Stage = 1,
 	MaxStage = 1,
 	Coins = 0,
@@ -41,7 +42,7 @@ local template = Rewards.ExtendTemplate(Monetization.ExtendTemplate({
 	OwnedTrails = { Sunbeam = true },
 	EquippedTrail = "Sunbeam",
 	BestTime = 0,
-}))
+})))
 DataService.Init(Config.DataStore, template, { "Stage", "Wins" })
 
 local toast = Net.event("Toast")
@@ -238,6 +239,14 @@ for stage, pad in world.Checkpoints do
 		end
 		DataService.Set(player, "Stage", stage)
 		deathsOnStage[player] = 0
+		if stage == 2 then
+			Launch.funnel(player, 3, "Reached stage 2")
+		elseif stage == 5 then
+			Launch.funnel(player, 4, "Reached stage 5")
+		elseif stage == 10 then
+			Launch.funnel(player, 5, "Reached stage 10")
+			Launch.badge(player, "Stage10")
+		end
 		if stage > data.MaxStage then
 			DataService.Set(player, "MaxStage", stage)
 			local coins = Config.stageCoins(stage) * coinMult(player)
@@ -264,6 +273,8 @@ world.FinishSensor.Touched:Connect(function(hit)
 		DataService.Set(player, "BestTime", math.floor(elapsed))
 	end
 	finished:FireClient(player, math.floor(elapsed), coins)
+	Launch.badge(player, "Finished")
+	Launch.funnel(player, 6, "Finished the obby")
 end)
 
 -- Remotes -----------------------------------------------------------------------
@@ -342,4 +353,5 @@ end
 
 Monetization.Init(Config)
 Rewards.Init(Config)
+Launch.Init(Config)
 print("[ShiftObby] Server ready")

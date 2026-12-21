@@ -64,4 +64,11 @@ Config.Rewards = {
 	Daily = { 25, 40, 60, 80, 100, 150, 300 },
 }
 
+-- Redeem codes (Settings > code box). Codes are case-insensitive, one use per player.
+-- Add new ones for updates/milestones and post them on your group/socials.
+Config.Codes = { LAUNCH = 150, SHIFT = 100 }
+
+-- Badge IDs from the Creator Dashboard (Associated Items > Badges). 0 = not created yet (skipped).
+Config.Badges = { Welcome = 0, Stage10 = 0, Finished = 0 }
+
 return Config

@@ -15,6 +15,7 @@ local Cinematic = require(script.Parent.Cinematic)
 local Animator = require(script.Parent.Animator)
 local RewardsUI = require(script.Parent.RewardsUI)
 local Guide = require(script.Parent.Guide)
+local SettingsUI = require(script.Parent.SettingsUI)
 
 local player = Players.LocalPlayer
 Animator.start()
@@ -301,6 +302,7 @@ UIKit.tile(menu, "\u{23ED}\u{FE0F}", "Skip", "good", UDim2.new(0, 30, 0.36, 100)
 	UIKit.promptProduct("SkipStage")
 end)
 
+SettingsUI.start(menu)
 RewardsUI.start(menu, UDim2.new(0, 128, 0.36, 100), "\u{1FA99}")
 
 -- Guide path to the next checkpoint for the first stages (teaches "follow the

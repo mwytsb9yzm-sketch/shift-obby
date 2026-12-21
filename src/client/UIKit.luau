@@ -72,7 +72,11 @@ local SOUNDS = {
 	land = "rbxasset://sounds/action_jump_land.mp3",
 	splash = "rbxasset://sounds/impact_water.mp3",
 }
+UIKit.muted = false
 function UIKit.sound(name: string, volume: number?, pitch: number?)
+	if UIKit.muted then
+		return
+	end
 	local s = Instance.new("Sound")
 	s.SoundId = SOUNDS[name] or name
 	s.Volume = volume or 0.5
@@ -82,6 +86,8 @@ function UIKit.sound(name: string, volume: number?, pitch: number?)
 	s.Ended:Once(function()
 		s:Destroy()
 	end)
+	-- if a sound never loads, Ended never fires: clean up anyway
+	game:GetService("Debris"):AddItem(s, 6)
 end
 
 -- Primitives -------------------------------------------------------------------
