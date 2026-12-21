@@ -517,6 +517,39 @@ Net.event("Toast").OnClientEvent:Connect(function(text, c)
 	UIKit.toast(text, c)
 end)
 
+-- Confetti burst for big moments (win, escape, rebirth). Pure UI, ~1.5s, cleans itself up.
+local CONFETTI = { Color3.fromRGB(255, 90, 110), Color3.fromRGB(255, 210, 70), Color3.fromRGB(90, 220, 255), Color3.fromRGB(120, 255, 140), Color3.fromRGB(200, 120, 255) }
+function UIKit.confetti(count: number?)
+	local screen = UIKit.screen("Confetti", 70)
+	for _ = 1, count or 60 do
+		local w = math.random(8, 16)
+		local piece = UIKit.frame(screen, {
+			Size = UDim2.fromOffset(w, math.floor(w * 0.6)),
+			Position = UDim2.new(0.5, math.random(-60, 60), 0.55, 0),
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundColor3 = CONFETTI[math.random(1, #CONFETTI)],
+			Rotation = math.random(0, 360),
+		})
+		local up = TweenService:Create(piece, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Position = UDim2.new(math.random(5, 95) / 100, 0, math.random(5, 35) / 100, 0),
+			Rotation = piece.Rotation + math.random(-180, 180),
+		})
+		up:Play()
+		task.delay(0.5, function()
+			local down = TweenService:Create(piece, TweenInfo.new(1.1, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				Position = piece.Position + UDim2.fromScale(math.random(-10, 10) / 100, 0.75),
+				Rotation = piece.Rotation + math.random(-360, 360),
+				BackgroundTransparency = 1,
+			})
+			down:Play()
+			task.delay(1.15, function()
+				piece:Destroy()
+			end)
+		end)
+	end
+	UIKit.sound("ping", 0.5, 1.3)
+end
+
 -- Panels -------------------------------------------------------------------------
 local openPanel: any = nil
 

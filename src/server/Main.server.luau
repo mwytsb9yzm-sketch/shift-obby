@@ -8,6 +8,7 @@ local Config = require(ReplicatedStorage.Shared.Config)
 local Net = require(ReplicatedStorage.Shared.Net)
 local DataService = require(Server.DataService)
 local Monetization = require(Server.MonetizationService)
+local Rewards = require(Server.RewardsService)
 local MapKit = require(Server.MapKit)
 local LightingKit = require(Server.LightingKit)
 local World = require(Server.World)
@@ -32,7 +33,7 @@ LightingKit.apply({
 
 local world = World.build()
 
-local template = Monetization.ExtendTemplate({
+local template = Rewards.ExtendTemplate(Monetization.ExtendTemplate({
 	Stage = 1,
 	MaxStage = 1,
 	Coins = 0,
@@ -40,7 +41,7 @@ local template = Monetization.ExtendTemplate({
 	OwnedTrails = { Sunbeam = true },
 	EquippedTrail = "Sunbeam",
 	BestTime = 0,
-})
+}))
 DataService.Init(Config.DataStore, template, { "Stage", "Wins" })
 
 local toast = Net.event("Toast")
@@ -340,4 +341,5 @@ Monetization.ProductHandlers.CoinsLarge = function(player)
 end
 
 Monetization.Init(Config)
+Rewards.Init(Config)
 print("[ShiftObby] Server ready")

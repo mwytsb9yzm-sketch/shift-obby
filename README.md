@@ -64,3 +64,12 @@ Lighting Technology is set to **Future** in the place file. Each zone's colour g
 - Checkpoint light beacons, cloud banks, floating islands and Roblox clouds for depth; fewer lights.
 - New HUD: stage progress bar, run timer, big round Sun/Moon SHIFT button for thumbs, tile menu, store with badges, improved Stuck? skip offer and win screen.
 - Simulated headlessly against a mock Roblox engine: zero script errors, every button pressed, every game pass and product purchase checked (including duplicate receipts).
+
+## v3 changes (retention + polish)
+
+- Free **Gifts** menu: playtime gifts unlock after 2 to 40 minutes in a session, with a red badge on the tile when one is ready. Claims are checked on the server, so they can't be cheated.
+- Daily login calendar: 7-day streak with a big day-7 reward that pops up when today's reward is waiting.
+- A glowing path leads new players to the next checkpoint for the first few stages, then disappears so the obby stays a challenge.
+- Confetti burst on big wins (finishing, escaping, surviving, rebirthing).
+- Reward amounts live in `Config.Rewards` (src/shared/Config.luau). Keep them well below your Robux packs.
+- Re-tested in the headless simulator: zero script errors; gifts can't be claimed early, twice, or with bad input; the daily reward only works once per day.

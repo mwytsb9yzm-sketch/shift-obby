@@ -56,4 +56,12 @@ function Config.stageCoins(stage: number): number
 end
 Config.FinishCoins = 500
 
+-- Free rewards (RewardsService): playtime gifts this session + 7-day login streak.
+-- Keep these well below the Robux packs so paying still feels worth it.
+Config.Rewards = {
+	Currency = "Coins",
+	Playtime = { { Minutes = 2, Amount = 20 }, { Minutes = 5, Amount = 40 }, { Minutes = 10, Amount = 60 }, { Minutes = 15, Amount = 80 }, { Minutes = 25, Amount = 120 }, { Minutes = 40, Amount = 200 } },
+	Daily = { 25, 40, 60, 80, 100, 150, 300 },
+}
+
 return Config

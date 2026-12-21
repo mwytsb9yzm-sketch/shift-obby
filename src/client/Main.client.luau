@@ -13,6 +13,8 @@ local UIKit = require(script.Parent.UIKit)
 local ClientState = require(script.Parent.ClientState)
 local Cinematic = require(script.Parent.Cinematic)
 local Animator = require(script.Parent.Animator)
+local RewardsUI = require(script.Parent.RewardsUI)
+local Guide = require(script.Parent.Guide)
 
 local player = Players.LocalPlayer
 Animator.start()
@@ -299,6 +301,28 @@ UIKit.tile(menu, "\u{23ED}\u{FE0F}", "Skip", "good", UDim2.new(0, 30, 0.36, 100)
 	UIKit.promptProduct("SkipStage")
 end)
 
+RewardsUI.start(menu, UDim2.new(0, 128, 0.36, 100), "\u{1FA99}")
+
+-- Guide path to the next checkpoint for the first stages (teaches "follow the
+-- beacons"), then it gets out of the way so the obby stays a challenge.
+task.spawn(function()
+	local cps = workspace:WaitForChild("Map"):WaitForChild("Checkpoints", 30)
+	while true do
+		local stage = ClientState.get("Stage") or 1
+		local target = nil
+		if cps and stage < 5 and (ClientState.get("MaxStage") or 1) < 8 then
+			for _, pad in cps:GetChildren() do
+				if pad:GetAttribute("Stage") == stage + 1 then
+					target = pad
+					break
+				end
+			end
+		end
+		Guide.set(target, Color3.fromRGB(140, 255, 190), "\u{1F6A9}")
+		task.wait(0.5)
+	end
+end)
+
 -- "Stuck?" offer after several deaths on one stage
 local offer = UIKit.frame(menu, {
 	Size = UDim2.fromOffset(380, 140),
@@ -336,6 +360,7 @@ Net.event("Finished").OnClientEvent:Connect(function(seconds, coins)
 	local best = ClientState.get("BestTime") or 0
 	finishText.Text = string.format("\u{23F1}\u{FE0F} Time: %s\n\u{2B50} Best: %s\n\u{1FA99} +%s coins", Format.time(seconds), Format.time(best > 0 and best or seconds), Format.short(coins))
 	finishPanel.open()
+	UIKit.confetti(90)
 	UIKit.sound("ping", 0.6, 0.8)
 end)
 
